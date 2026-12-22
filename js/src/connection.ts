@@ -38,6 +38,7 @@ export default class Connection {
   _peerInfo: message.PeerInfo | undefined;
   _firstFrame: Boolean | undefined;
   _videoDecoder: any;
+  _videoDecoderLoads: number = 0;
   _curDisplay: number = 0;
   _password: Uint8Array | undefined;
   _options: any;
@@ -461,6 +462,12 @@ export default class Connection {
     this._curDisplay = vf.display || 0;
     if (vf.vp9s) {
       const dec = this._videoDecoder;
+      if (!dec) {
+        // The decoder is being replaced (display switch). Acknowledge the frame so the host
+        // keeps sending; loadVideoDecoder asks for a key frame once the new decoder is ready.
+        this.sendVideoReceived();
+        return;
+      }
       var tm = new Date().getTime();
       var i = 0;
       const n = vf.vp9s?.frames.length;
@@ -751,12 +758,22 @@ export default class Connection {
     this._ws?.sendMessage({ misc });
   }
 
+  // A new decoder loads in the background. Frames that arrive meanwhile are dropped, so once it
+  // is ready the host is asked for a key frame, the only kind a fresh VP9 decoder can start from.
+  // A decoder that finishes after a newer load started is thrown away.
   loadVideoDecoder() {
     this._videoDecoder?.close();
+    this._videoDecoder = undefined;
+    const load = ++this._videoDecoderLoads;
     loadVp9((decoder: any) => {
+      if (load !== this._videoDecoderLoads) {
+        decoder.close();
+        return;
+      }
       this._videoDecoder = decoder;
       console.log("vp9 loaded");
-      console.log(decoder);
+      // Only once logged in to the host: before that the socket goes to the ID server.
+      if (this._peerInfo) this.refresh();
     });
   }
 }
