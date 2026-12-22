@@ -434,6 +434,14 @@ export default class Connection {
     return { x: d?.x || 0, y: d?.y || 0 };
   }
 
+  getDisplayCount(): number {
+    return this._peerInfo?.displays?.length || 0;
+  }
+
+  getCurrentDisplay(): number {
+    return this._curDisplay;
+  }
+
   changeResolution(width: number, height: number) {
     const change_resolution = message.Resolution.fromPartial({ width, height });
     const misc = message.Misc.fromPartial({ change_resolution });
@@ -483,6 +491,7 @@ export default class Connection {
 
   handlePeerInfo(pi: message.PeerInfo) {
     this._peerInfo = pi;
+    this._curDisplay = pi.current_display || 0;
     if (pi.displays.length == 0) {
       this.msgbox("error", "Remote Error", "No Display");
       return;
@@ -544,6 +553,7 @@ export default class Connection {
       }
       globals.pushEvent("permission", { [name]: p.enabled });
     } else if (misc.switch_display) {
+      this._curDisplay = misc.switch_display.display || 0;
       this.loadVideoDecoder();
       globals.pushEvent("switch_display", misc.switch_display);
     } else if (misc.close_reason) {

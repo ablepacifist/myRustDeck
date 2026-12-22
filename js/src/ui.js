@@ -1,6 +1,7 @@
 import "./style.css";
 import "./connection";
 import * as globals from "./globals";
+import { createRemoteKeyboard } from "./keyboard";
 
 const app = document.querySelector('#app');
 
@@ -23,6 +24,7 @@ if (app) {
   </div>
   <div id="canvas" style="display: none;">
     <button id="cancel" onclick="cancel();">Cancel</button>
+    <span id="displays"></span>
     <canvas id="player"></canvas>
     <canvas id="test-yuv-decoder-canvas"></canvas>
   </div>
@@ -33,7 +35,7 @@ if (app) {
   let resizeTimer;
   window.init();
 
-  // Space available for the remote screen (leaves room for the Cancel button).
+  // Space available for the remote screen (leaves room for the Cancel and display buttons).
   function availableSize() {
     return { w: window.innerWidth, h: Math.max(100, window.innerHeight - 40) };
   }
@@ -130,7 +132,9 @@ if (app) {
 
   window.cancel = () => {
     resolutionRequested = false;
+    keyboard.releaseHeldKeys();
     globals.close();
+    showDisplayButtons();
     document.querySelector('div#connect').style.display = 'block';
     document.querySelector('div#password').style.display = 'none';
     document.querySelector('div#status').style.display = 'none';
@@ -145,50 +149,51 @@ if (app) {
     }
   }
 
-  // Remote input: KeyboardEvent.code -> RustDesk key names (see KEY_MAP in gen_js_from_hbb.ts).
-  const CODE_MAP = {
-    Enter: 'VK_RETURN', NumpadEnter: 'VK_RETURN', Backspace: 'VK_BACK', Tab: 'VK_TAB',
-    Escape: 'VK_ESCAPE', Space: 'VK_SPACE', Delete: 'VK_DELETE', Insert: 'VK_INSERT',
-    Home: 'VK_HOME', End: 'VK_END', PageUp: 'VK_PRIOR', PageDown: 'VK_NEXT',
-    ArrowLeft: 'VK_LEFT', ArrowRight: 'VK_RIGHT', ArrowUp: 'VK_UP', ArrowDown: 'VK_DOWN',
-    ShiftLeft: 'VK_SHIFT', ShiftRight: 'RShift', ControlLeft: 'VK_CONTROL', ControlRight: 'RControl',
-    AltLeft: 'VK_MENU', AltRight: 'RAlt', MetaLeft: 'Meta', MetaRight: 'RWin', ContextMenu: 'Apps',
-    CapsLock: 'VK_CAPITAL', Pause: 'VK_PAUSE', PrintScreen: 'VK_SNAPSHOT',
-    Comma: 'VK_COMMA', Slash: 'VK_SLASH', Semicolon: 'VK_SEMICOLON', Quote: 'VK_QUOTE',
-    BracketLeft: 'VK_LBRACKET', BracketRight: 'VK_RBRACKET', Backslash: 'VK_BACKSLASH',
-    Minus: 'VK_MINUS', Equal: 'VK_PLUS', NumpadDivide: 'VK_DIVIDE', NumpadMultiply: 'VK_MULTIPLY',
-    NumpadSubtract: 'VK_SUBTRACT', NumpadAdd: 'VK_ADD', NumpadDecimal: 'VK_DECIMAL',
-  };
-
-  function keyName(code) {
-    if (CODE_MAP[code]) return CODE_MAP[code];
-    let m = /^Key([A-Z])$/.exec(code);
-    if (m) return 'VK_' + m[1];
-    m = /^Digit(\d)$/.exec(code);
-    if (m) return 'VK_' + m[1];
-    m = /^Numpad(\d)$/.exec(code);
-    if (m) return 'VK_NUMPAD' + m[1];
-    if (/^F([1-9]|1[0-2])$/.test(code)) return 'VK_' + code;
-    return null;
-  }
-
   function remoteActive() {
     return globals.getConn() && document.querySelector('div#canvas').style.display === 'block';
   }
 
-  function onKey(e, down) {
+  const keyboard = createRemoteKeyboard(globals.getConn);
+  document.addEventListener('keydown', (e) => {
     if (!remoteActive()) return;
     e.preventDefault();
-    const name = keyName(e.code);
+    keyboard.onKey(e, true);
+  });
+  document.addEventListener('keyup', (e) => {
+    if (!remoteActive()) return;
+    e.preventDefault();
+    keyboard.onKey(e, false);
+  });
+  window.addEventListener('blur', () => keyboard.releaseHeldKeys());
+
+  // One button per host display, shown when the host has more than one. The current one is
+  // disabled.
+  function showDisplayButtons() {
+    const area = document.getElementById('displays');
+    area.innerHTML = '';
     const conn = globals.getConn();
-    if (name) {
-      conn.inputKey(name, down, false, e.altKey, e.ctrlKey, e.shiftKey, e.metaKey);
-    } else if (down && e.key.length === 1) {
-      conn.inputString(e.key);
+    const count = conn ? conn.getDisplayCount() : 0;
+    if (count < 2) return;
+    for (let index = 0; index < count; index++) {
+      const button = document.createElement('button');
+      button.textContent = 'Display ' + (index + 1);
+      button.disabled = index === conn.getCurrentDisplay();
+      button.onclick = () => globals.getConn()?.switchDisplay(index);
+      area.appendChild(button);
     }
   }
-  document.addEventListener('keydown', (e) => onKey(e, true));
-  document.addEventListener('keyup', (e) => onKey(e, false));
+
+  // Events from the connection. The host answers a display switch with switch_display; the new
+  // display then gets a resolution matching this window, like the first one did.
+  window.onGlobalEvent = (json) => {
+    const name = JSON.parse(json).name;
+    if (name === 'peer_info') {
+      showDisplayButtons();
+    } else if (name === 'switch_display') {
+      resolutionRequested = false;
+      showDisplayButtons();
+    }
+  };
 
   function sendMouse(e, type, button) {
     const canvas = document.getElementById('player');
